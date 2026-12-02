@@ -391,7 +391,7 @@ fetch('api/limits').then(r => r.ok ? r.json() : null).then(limits => {
 }).catch(() => {});
 
 randomize();
-// ?demo を付けて開くと、置いた顧客をそのまま解く (README の画像を撮るのに使う)
+// ?demo を付けて開くと、置いた顧客をそのまま解く (解いた後の画面をすぐ見たいときに使う)
 if (new URLSearchParams(location.search).has('demo')) solve();
 </script>
 </body>
