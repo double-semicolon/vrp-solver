@@ -12,6 +12,7 @@ matplotlib は optional-dependencies の viz グループに入っている:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 try:
@@ -22,6 +23,7 @@ try:
 except ModuleNotFoundError as e:  # pragma: no cover - 環境依存
     raise ModuleNotFoundError("作図には matplotlib が要る: uv sync --extra viz") from e
 
+from .benchmark import BenchRow
 from .model import Instance, Solution
 from .objective import route_cost, route_load
 from .result import SolveResult
@@ -149,6 +151,83 @@ def plot_convergence(results: list[SolveResult], ax: Axes | None = None) -> Axes
     ax.grid(alpha=0.25)
     ax.legend(fontsize=8)
     return ax
+
+
+# ---------------------------------------------------------------- ベンチマークの収束
+
+# Java の XBench が付けるシードの接尾辞 (nn+alns-s3 の -s3)。規則は XBench.WITH_SEED と同じ
+_WITH_SEED = re.compile(r"(.+)-s(0|[1-9][0-9]{0,8})")
+
+
+def seed_base(solver: str) -> str:
+    """シードを除いたソルバ名 (nn+alns-s3 → nn+alns)。シードの付いていない名前はそのまま。"""
+    m = _WITH_SEED.fullmatch(solver)
+    return m.group(1) if m else solver
+
+
+def default_instances(rows: list[BenchRow]) -> list[str]:
+    """収束図に既定で描くインスタンス: 顧客数が最小・中央・最大のもの (重複は除く)。"""
+    if not rows:
+        raise ValueError("ベンチマーク結果が空")
+    ordered = sorted(rows, key=lambda r: (r.n, r.instance))
+    picks = [ordered[0], ordered[len(ordered) // 2], ordered[-1]]
+    return list(dict.fromkeys(r.instance for r in picks))
+
+
+def plot_bench_convergence(rows: list[BenchRow], instances: list[str] | None = None,
+                           ncols: int = 3) -> Figure:
+    """
+    ベンチマーク結果 (Java の XBench が書いたものも読める) の暫定解の推移を、
+    インスタンスごとに 1 枚ずつ描く。縦軸は BKS との gap (%)、横軸は経過時間 (対数)。
+
+    同じソルバのシード違い (-s0, -s1, ...) は同じ色で描き、凡例は 1 つにまとめる。
+    ばらつきがそのまま見えるよう、平均は取らない (時間で止めると改善の時刻がシードごとに違い、
+    平均を取るには時刻を揃え直す必要がある)。
+
+    横軸を対数にするのは、最近傍法や VND (数ミリ秒) と ALNS (数秒) を 1 枚に載せるため。
+    縦軸の上限は、最終的な gap の最大の 1.5 倍で切る。初期解 (最近傍法、gap 20〜30%) まで入れると、
+    ALNS が詰めている数 % の範囲が潰れて見えない。
+    """
+    by_name = {r.instance: r for r in rows}
+    instances = instances or default_instances(rows)
+    unknown = [name for name in instances if name not in by_name]
+    if unknown:
+        raise ValueError(f"ベンチマーク結果に無いインスタンス: {', '.join(unknown)}")
+
+    bases = list(dict.fromkeys(seed_base(res.solver) for r in rows for res in r.results))
+    color = dict(zip(bases, _colors(len(bases))))
+
+    ncols = max(1, min(ncols, len(instances)))
+    nrows = -(-len(instances) // ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.2 * nrows), squeeze=False)
+    flat = [a for row in axes for a in row]
+    for ax, name in zip(flat, instances):
+        row = by_name[name]
+        labeled = set()
+        finals = []
+        for res in row.results:
+            base = seed_base(res.solver)
+            label = None if base in labeled else base
+            labeled.add(base)
+            finals.append(row.gap(res))
+            if not res.history:
+                ax.plot([max(res.elapsed_sec, 1e-4)], [row.gap(res)], "o", color=color[base], label=label)
+                continue
+            # 暫定解は次の改善まで一定なので階段で描き、終了時刻まで伸ばす
+            xs = [max(h.elapsed_sec, 1e-4) for h in res.history] + [max(res.elapsed_sec, 1e-4)]
+            ys = [row.gap_cost(h.cost) for h in res.history] + [row.gap(res)]
+            ax.plot(xs, ys, drawstyle="steps-post", color=color[base], lw=1.1, alpha=0.8, label=label)
+        ax.set_xscale("log")
+        ax.set_ylim(0, max(finals) * 1.5 if finals and max(finals) > 0 else 1)
+        ax.set_title(f"{name} (顧客 {row.n} 件)")
+        ax.set_xlabel("経過時間 (秒、対数)")
+        ax.set_ylabel("BKS との gap (%)")
+        ax.grid(alpha=0.25, which="both")
+        ax.legend(fontsize=8)
+    for ax in flat[len(instances):]:
+        ax.axis("off")
+    fig.tight_layout()
+    return fig
 
 
 # ---------------------------------------------------------------- 並べる

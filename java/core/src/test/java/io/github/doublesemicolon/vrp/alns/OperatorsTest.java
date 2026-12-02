@@ -175,19 +175,23 @@ class OperatorsTest {
     }
 
     @Test
-    void annealingStartsByAcceptingFivePercentWorseHalfTheTime() {
-        Annealing a = Annealing.of(10_000, 1000);
+    void annealingStartsByAcceptingStartWorseHalfTheTime() {
+        Annealing a = Annealing.of(10_000, 0.05);
         // 500 (5%) 悪い候補を受け入れる確率は 0.5
         assertEquals(0.5, Math.exp(-500 / a.temperature()), 1e-12);
         double start = a.temperature();
-        for (int k = 0; k < 999; k++) {
-            a.cool();
-        }
-        assertEquals(Annealing.END_RATIO, a.temperature() / start, 1e-9);
+        a.progress(1);
+        assertEquals(Annealing.END_RATIO, a.temperature() / start, 1e-12);
+        a.progress(0.5);
+        assertEquals(Math.sqrt(Annealing.END_RATIO), a.temperature() / start, 1e-12);
+        a.progress(1.3);   // 時間で止めるとき、最後の反復は制限を少し超えうる
+        assertEquals(Annealing.END_RATIO, a.temperature() / start, 1e-12);
+        a.progress(0);
+        assertEquals(start, a.temperature(), 0);
         Random rnd = new Random(0);
         assertTrue(a.accept(100, 100, rnd) && a.accept(99, 100, rnd));
         int accepted = 0;
-        Annealing hot = Annealing.of(10_000, 1000);
+        Annealing hot = Annealing.of(10_000, 0.05);
         for (int k = 0; k < 10_000; k++) {
             accepted += hot.accept(10_500, 10_000, rnd) ? 1 : 0;
         }

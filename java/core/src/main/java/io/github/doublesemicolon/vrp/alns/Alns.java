@@ -33,6 +33,9 @@ import java.util.Random;
  * 決まっているので、同じシード・同じ入力なら、どの JVM でも同じ解・同じ改善の履歴になる。
  * 乱数を使う順番を変えると結果が変わるので、反復の中の順番 (破壊の選択 → 修復の選択 → q → 破壊 → 受理) は
  * 固定する。VND は乱数を使わない。
+ *
+ * <p>止め方は反復の回数か時間制限 (先に来た方)。時間で止めると、何反復できるかがマシンの速さで変わるので、
+ * 同じシードでも結果は再現しない。テストと演算子の比較は反復の回数で止め、ベンチマークは時間制限で止める。
  */
 public final class Alns {
     private Alns() {}
@@ -45,21 +48,33 @@ public final class Alns {
     static final int VND_NEAR = 20;
 
     /**
-     * @param seed       乱数のシード
-     * @param iterations 反復の回数 (時間制限は #29)
-     * @param qMin       1 回に抜く人数の下限
-     * @param qMax       1 回に抜く人数の上限
-     * @param adaptive   演算子の重みを成績に応じて変えるか (false なら一様に選ぶ)
-     * @param vnd        初期解と、最良解を更新した候補を VND で磨くか
+     * @param seed         乱数のシード
+     * @param iterations   反復の回数の上限
+     * @param qMin         1 回に抜く人数の下限
+     * @param qMax         1 回に抜く人数の上限
+     * @param adaptive     演算子の重みを成績に応じて変えるか (false なら一様に選ぶ)
+     * @param vnd          初期解と、最良解を更新した候補を VND で磨くか
+     * @param timeLimitSec 時間制限 (秒)。無限大なら時間では止めない。{@link #run} の中の時間
+     *                     (近傍リストを作る時間と初期解を磨く時間を含み、初期解を作る時間は含まない) に掛かる。
+     *                     磨いている途中では止めないので、最後の VND の分だけ超えることがある
+     * @param startWorse   焼きなましの初期温度。初期解よりこの割合だけ悪い候補を確率 0.5 で受け入れる温度
+     *                     (既定 0.002。理由は {@link Annealing})
      *
-     * <p>{@link #of} の既定はどちらも使う。X set の顧客 300 件以下 (43 件)・1000 反復・5 シードで、
-     * gap 平均は一様選択・VND なし +4.52%、適応的な重みだけ +3.88%、VND だけ +3.55%、両方 +3.27%。
-     * 時間はどれも約 1.35 秒で変わらない。
+     * <p>{@link #of} の既定は adaptive も vnd も使う。X set の顧客 300 件以下 (43 件)・1000 反復・5 シードで、
+     * gap 平均は一様選択・VND なし +4.03%、適応的な重みだけ +3.60%、VND だけ +3.10%、両方 +2.89%。
+     * 時間はどれも約 1.2 秒で変わらない。
      */
-    public record Config(long seed, int iterations, int qMin, int qMax, boolean adaptive, boolean vnd) {
+    public record Config(long seed, int iterations, int qMin, int qMax, boolean adaptive, boolean vnd,
+            double timeLimitSec, double startWorse) {
         public Config {
             if (iterations < 0 || qMin < 1 || qMax < qMin) {
                 throw new IllegalArgumentException("iterations >= 0、1 <= qMin <= qMax: " + iterations + ", " + qMin + ", " + qMax);
+            }
+            if (!(timeLimitSec > 0)) {   // NaN も弾く
+                throw new IllegalArgumentException("timeLimitSec は正: " + timeLimitSec);
+            }
+            if (!(startWorse >= 0) || startWorse == Double.POSITIVE_INFINITY) {
+                throw new IllegalArgumentException("startWorse は 0 以上の有限の数: " + startWorse);
             }
         }
 
@@ -71,15 +86,32 @@ public final class Alns {
             int n = inst.n();
             int qMax = Math.max(1, Math.min(50, n / 5));
             int qMin = Math.max(1, Math.min(qMax, n / 20));
-            return new Config(seed, iterations, qMin, qMax, true, true);
+            return new Config(seed, iterations, qMin, qMax, true, true, Double.POSITIVE_INFINITY, Annealing.START_WORSE);
+        }
+
+        /** 反復の回数でなく、時間で止める。ほかは {@link #of} と同じ。 */
+        public static Config timed(Instance inst, long seed, double timeLimitSec) {
+            return of(inst, seed, Integer.MAX_VALUE).withTimeLimit(timeLimitSec);
+        }
+
+        public boolean isTimed() {
+            return timeLimitSec != Double.POSITIVE_INFINITY;
         }
 
         public Config withAdaptive(boolean adaptive) {
-            return new Config(seed, iterations, qMin, qMax, adaptive, vnd);
+            return new Config(seed, iterations, qMin, qMax, adaptive, vnd, timeLimitSec, startWorse);
         }
 
         public Config withVnd(boolean vnd) {
-            return new Config(seed, iterations, qMin, qMax, adaptive, vnd);
+            return new Config(seed, iterations, qMin, qMax, adaptive, vnd, timeLimitSec, startWorse);
+        }
+
+        public Config withTimeLimit(double timeLimitSec) {
+            return new Config(seed, iterations, qMin, qMax, adaptive, vnd, timeLimitSec, startWorse);
+        }
+
+        public Config withStartWorse(double startWorse) {
+            return new Config(seed, iterations, qMin, qMax, adaptive, vnd, timeLimitSec, startWorse);
         }
     }
 
@@ -120,7 +152,7 @@ public final class Alns {
             }
         }
         Routes best = current.copy();
-        Annealing annealing = Annealing.of(current.cost(), config.iterations());
+        Annealing annealing = Annealing.of(current.cost(), config.startWorse());
         Weights destroyWeights = new Weights(destroys.size(), config.adaptive());
         Weights repairWeights = new Weights(repairs.size(), config.adaptive());
 
@@ -131,7 +163,16 @@ public final class Alns {
         long[] destroyUses = new long[destroys.size()];
         long[] repairUses = new long[repairs.size()];
 
+        int done = 0;
         for (int it = 1; it <= config.iterations(); it++) {
+            double elapsed = seconds(t0);
+            if (elapsed >= config.timeLimitSec()) {
+                break;
+            }
+            // 進み具合は、反復の回数と時間のうち進んでいる方 (止まるのも先に来た方)
+            double byIterations = config.iterations() <= 1 ? 0 : (it - 1) / (double) (config.iterations() - 1);
+            annealing.progress(Math.max(byIterations, elapsed / config.timeLimitSec()));
+            done = it;
             int d = destroyWeights.select(rnd);
             int r = repairWeights.select(rnd);
             destroyWeights.used(d);
@@ -179,16 +220,19 @@ public final class Alns {
             }
             observer.iteration(it, destroys.get(d), repairs.get(r), repaired ? candidate.cost() : -1, ok,
                     current.cost(), best.cost());
-            annealing.cool();
         }
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("seed", config.seed());
-        stats.put("iterations", (long) config.iterations());
+        stats.put("iterations", (long) done);   // 済んだ反復の回数 (時間で止めたら上限より少ない)
+        if (config.isTimed()) {
+            stats.put("time_limit_sec", config.timeLimitSec());
+        }
         stats.put("q_min", (long) config.qMin());
         stats.put("q_max", (long) config.qMax());
         stats.put("adaptive", config.adaptive());
         stats.put("vnd", config.vnd());
+        stats.put("start_worse", config.startWorse());
         stats.put("accepted", accepted);
         stats.put("accepted_worse", acceptedWorse);
         stats.put("repair_failed", failed);
@@ -214,8 +258,9 @@ public final class Alns {
 
     /**
      * VND で磨く (近傍リスト k = 20、don't-look bits なし)。don't-look bits も試したが、VND を呼ぶのは
-     * 1 回の実行で平均 9 回ほどで時間の大半は ALNS の反復なので、速くしても全体はほぼ変わらず
-     * (X set の顧客 300 件以下で 1.37 秒 → 1.30 秒)、gap は少し悪くなった (+3.27% → +3.34%)。
+     * 1 回の実行で十数回で時間の大半は ALNS の反復なので、速くしても全体はほぼ変わらず
+     * (X set の顧客 300 件以下で 1.37 秒 → 1.30 秒)、gap は少し悪くなった (+3.27% → +3.34%。
+     * 初期温度を 0.2% に変える前の測定)。
      */
     private static void polish(Routes s, List<Neighborhood> nbs, long[] moves) {
         long[] applied = Vnd.descend(s, nbs, (k, c) -> {});

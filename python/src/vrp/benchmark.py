@@ -48,6 +48,10 @@ class BenchRow:
     def gap(self, res: SolveResult) -> float:
         return res.gap_to(self.bks)
 
+    def gap_cost(self, cost: int) -> float:
+        """コスト (改善の履歴の途中のものなど) の BKS との gap (%)。"""
+        return (cost - self.bks) / self.bks * 100
+
 
 @dataclass
 class SolverSummary:

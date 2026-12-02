@@ -74,8 +74,19 @@ public final class XBench {
         }
     }
 
-    /** ALNS の反復回数 (仮の値。時間制限は #29)。 */
+    /** 演算子の組み合わせを比べるときの ALNS の反復回数 (#28)。回数で止めると、どのマシンでも同じ結果になる。 */
     static final int ALNS_ITERATIONS = 1000;
+
+    /** ALNS の時間制限の候補 (顧客 1 人あたりのミリ秒)。nn+alns-t{ミリ秒} で指定する。 */
+    static final List<Integer> ALNS_MS_PER_CUSTOMER = List.of(5, 10, 20, 40);
+
+    /** nn+alns の時間制限 (顧客 1 人あたりのミリ秒)。 */
+    static final int ALNS_DEFAULT_MS_PER_CUSTOMER = 10;
+
+    /** 顧客数に比例する時間制限 (秒)。 */
+    static double alnsTimeLimit(Instance inst, int msPerCustomer) {
+        return inst.n() * msPerCustomer / 1000.0;
+    }
 
     /**
      * 乱数のシードを取るソルバ。--solvers では名前の後に -s{シード} を付ける (付けなければシード 0)。
@@ -84,7 +95,16 @@ public final class XBench {
     static final Map<String, BiFunction<Instance, Long, SolveResult>> SEEDED = new LinkedHashMap<>();
 
     static {
-        SEEDED.put("nn+alns", (inst, seed) -> Alns.solve(inst, Alns.Config.of(inst, seed, ALNS_ITERATIONS)));
+        SEEDED.put("nn+alns", (inst, seed) ->
+                Alns.solve(inst, Alns.Config.timed(inst, seed, alnsTimeLimit(inst, ALNS_DEFAULT_MS_PER_CUSTOMER))));
+        // 初期温度を Ropke & Pisinger の 5% にしたもの (既定は 0.2%。理由は Annealing)
+        SEEDED.put("nn+alns-temp5", (inst, seed) -> Alns.solve(inst, Alns.Config.timed(inst, seed,
+                alnsTimeLimit(inst, ALNS_DEFAULT_MS_PER_CUSTOMER)).withStartWorse(0.05), "nn+alns-temp5"));
+        for (int ms : ALNS_MS_PER_CUSTOMER) {
+            String name = "nn+alns-t" + ms;
+            SEEDED.put(name, (inst, seed) ->
+                    Alns.solve(inst, Alns.Config.timed(inst, seed, alnsTimeLimit(inst, ms)), name));
+        }
         // 適応的な重みと VND の効果を分けて測るための組み合わせ (#28)。uniform は演算子を一様に選ぶ
         for (boolean vnd : new boolean[] {false, true}) {
             for (boolean adaptive : new boolean[] {false, true}) {

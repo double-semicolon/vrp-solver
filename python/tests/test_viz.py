@@ -17,7 +17,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from vrp import viz  # noqa: E402
 from vrp.instances import TOY5, TOY8, random_instance  # noqa: E402
-from vrp.result import SolveResult  # noqa: E402
+from vrp.benchmark import BenchRow  # noqa: E402
+from vrp.result import Improvement, SolveResult  # noqa: E402
 from vrp.solvers import SOLVERS, solve_nearest_neighbor, solve_nn_2opt  # noqa: E402
 
 INSTANCES = [TOY5, TOY8, random_instance(50, seed=1), random_instance(50, seed=1, layout="clustered")]
@@ -106,3 +107,58 @@ def test_route_colors_never_repeat(k):
     colors = viz._colors(k)
     assert len(colors) == k
     assert len({tuple(c) for c in colors}) == k
+
+
+# ---------------------------------------------------------------- ベンチマークの収束 (#29)
+
+
+def _res(solver: str, cost: int, elapsed: float, history: list[tuple[float, int, int]]) -> SolveResult:
+    return SolveResult(instance="x", solver=solver, solution=[], cost=cost, feasible=True, elapsed_sec=elapsed,
+                       history=[Improvement(t, c, i) for t, c, i in history])
+
+
+def _rows() -> list[BenchRow]:
+    def row(name: str, n: int) -> BenchRow:
+        return BenchRow(name, n, 1000, [
+            _res("nn", 1300, 0.001, []),
+            _res("nn+alns-s0", 1040, 1.0, [(0.0, 1300, 0), (0.01, 1100, 0), (0.5, 1040, 200)]),
+            _res("nn+alns-s1", 1050, 1.2, [(0.0, 1300, 0), (0.3, 1050, 90)]),
+        ])
+    return [row("C", 300), row("A", 100), row("B", 200), row("D", 200)]
+
+
+@pytest.mark.parametrize("name, base", [
+    ("nn+alns-s3", "nn+alns"), ("nn+alns-uniform-vnd-s12", "nn+alns-uniform-vnd"), ("nn", "nn"),
+    ("nn+alns-s01", "nn+alns-s01"), ("nn+alns-t10", "nn+alns-t10"), ("nn+alns-t10-s0", "nn+alns-t10"),
+])
+def test_seed_base_strips_only_the_seed_suffix_xbench_adds(name, base):
+    assert viz.seed_base(name) == base
+
+
+def test_default_instances_are_the_smallest_median_and_largest():
+    rows = _rows()
+    assert viz.default_instances(rows) == ["A", "D", "C"]   # 顧客数順 A, B, D, C (同数は名前順) の 0, 2, 3 番目
+    assert viz.default_instances(rows[:1]) == ["C"]
+    with pytest.raises(ValueError):
+        viz.default_instances([])
+
+
+def test_bench_convergence_draws_every_seed_in_one_color_with_one_legend_entry():
+    fig = viz.plot_bench_convergence(_rows(), ["A", "C"])
+    panels = [ax for ax in fig.axes if ax.axison]
+    assert [ax.get_title() for ax in panels] == ["A (顧客 100 件)", "C (顧客 300 件)"]
+    ax = panels[0]
+    nn, s0, s1 = ax.get_lines()
+    assert len(nn.get_xdata()) == 1 and list(nn.get_ydata()) == [30.0]
+    # 階段は終了時刻まで伸ばす。縦軸は BKS との gap
+    assert list(s0.get_xdata()) == [1e-4, 0.01, 0.5, 1.0]
+    assert list(s0.get_ydata()) == pytest.approx([30.0, 10.0, 4.0, 4.0])
+    assert s0.get_color() == s1.get_color() != nn.get_color()
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["nn", "nn+alns"]
+    assert ax.get_xscale() == "log"
+    assert ax.get_ylim() == pytest.approx((0, 45.0))   # 最終的な gap の最大 (nn の 30%) の 1.5 倍
+
+
+def test_bench_convergence_rejects_unknown_instances():
+    with pytest.raises(ValueError, match="Z"):
+        viz.plot_bench_convergence(_rows(), ["A", "Z"])

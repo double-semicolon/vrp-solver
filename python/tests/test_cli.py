@@ -137,6 +137,23 @@ def test_plot_subcommand_redraws_from_a_saved_run(tmp_path, capsys):
     assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+def test_plot_bench_draws_a_bench_file_that_java_wrote(tmp_path, capsys):
+    """Step 4 の ALNS は Java にしか無いので、Java の XBench が書いた結果から作図できること。"""
+    pytest.importorskip("matplotlib")
+    from conftest import TESTDATA
+
+    bench = TESTDATA / "runs" / "java" / "bench-x.json"
+    out = tmp_path / "convergence.png"
+    main(["plot-bench", str(bench), "--solvers", "nn+2opt", "--out", str(out)])
+    capsys.readouterr()
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    with pytest.raises(SystemExit, match="結果に無いソルバ: nn\\+alns"):
+        main(["plot-bench", str(bench), "--solvers", "nn+alns", "--out", str(out)])
+    with pytest.raises(SystemExit, match="ベンチマーク結果に無いインスタンス: X-n1-k1"):
+        main(["plot-bench", str(bench), "--instances", "X-n1-k1", "--out", str(out)])
+
+
 def test_core_does_not_import_matplotlib():
     """
     探索・JSON・CLI (作図しない経路) は matplotlib 無しで動くこと。

@@ -2,6 +2,7 @@ package io.github.doublesemicolon.vrp.alns;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.doublesemicolon.vrp.Improvement;
@@ -23,6 +24,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class AlnsTest {
     static Instance stored(String name) {
@@ -114,7 +116,7 @@ class AlnsTest {
         BruteForce.enumerate(inst, starts::add);
         Routes start = Routes.of(inst, starts.get(starts.size() - 1));
         // 1 人だけ抜くなら元の場所に戻せるので、修復は失敗しない。2 人以上を抜く
-        Alns.Run run = Alns.run(start, new Alns.Config(5, 300, 2, inst.n(), false, false), (it, d, r, cand, acc, cur, best) -> {});
+        Alns.Run run = Alns.run(start, new Alns.Config(5, 300, 2, inst.n(), false, false, Double.POSITIVE_INFINITY, Annealing.START_WORSE), (it, d, r, cand, acc, cur, best) -> {});
         assertTrue((Long) run.stats().get("repair_failed") > 0, "修復が一度も失敗しないと、このテストは何も確かめていない");
         assertEquals(List.of(), Objective.validate(inst, run.best().toSolution()));
         assertTrue(run.best().cost() >= Cases.get(name).optimalCost().getAsLong());
@@ -151,8 +153,72 @@ class AlnsTest {
     void configScalesTheRemovalSizeWithTheInstance() {
         Instance small = stored("rand30-uniform-s0");
         Instance large = stored("rand200-clustered-s1");
-        assertEquals(new Alns.Config(0, 10, 1, 6, true, true), Alns.Config.of(small, 0, 10));
-        assertEquals(new Alns.Config(0, 10, 10, 40, true, true), Alns.Config.of(large, 0, 10));
+        assertEquals(new Alns.Config(0, 10, 1, 6, true, true, Double.POSITIVE_INFINITY, Annealing.START_WORSE), Alns.Config.of(small, 0, 10));
+        assertEquals(new Alns.Config(0, 10, 10, 40, true, true, Double.POSITIVE_INFINITY, Annealing.START_WORSE), Alns.Config.of(large, 0, 10));
+    }
+
+    // ---------------------------------------------------------------- #29: 時間制限
+
+    @Test
+    void timeLimitMustBePositiveAndStartWorseFinite() {
+        Instance inst = stored("rand30-uniform-s0");
+        for (double bad : new double[] {0, -1, Double.NaN}) {
+            assertThrows(IllegalArgumentException.class, () -> Alns.Config.of(inst, 0, 10).withTimeLimit(bad));
+        }
+        for (double bad : new double[] {-0.01, Double.NaN, Double.POSITIVE_INFINITY}) {
+            assertThrows(IllegalArgumentException.class, () -> Alns.Config.of(inst, 0, 10).withStartWorse(bad));
+        }
+        assertEquals(0.002, Alns.Config.of(inst, 0, 10).startWorse());
+        assertEquals(0.0, Alns.Config.of(inst, 0, 10).withStartWorse(0).startWorse());   // 0 は悪い候補を受け入れない
+        Alns.Config timed = Alns.Config.timed(inst, 5, 2.5);
+        assertTrue(timed.isTimed());
+        assertEquals(Integer.MAX_VALUE, timed.iterations());
+        assertEquals(Alns.Config.of(inst, 5, Integer.MAX_VALUE).withTimeLimit(2.5), timed);
+        assertTrue(!Alns.Config.of(inst, 5, 10).isTimed());
+    }
+
+    @Test
+    void timedRunStopsAtTheLimitAndRecordsIt() {
+        Instance inst = stored("rand200-clustered-s1");
+        double limit = 0.4;
+        SolveResult r = Alns.solve(inst, Alns.Config.timed(inst, 1, limit));
+        long iterations = (long) r.stats().get("iterations");
+        assertEquals(limit, (double) r.stats().get("time_limit_sec"));
+        assertEquals(Annealing.START_WORSE, (double) r.stats().get("start_worse"));
+        assertTrue(iterations > 0 && iterations < Integer.MAX_VALUE, "済んだ反復の回数: " + iterations);
+        // 制限までは止まらない。超えるのは最後の 1 反復 (と VND) の分だけ。CI の遅いマシンでも通るよう余裕を見る
+        assertTrue(r.elapsedSec() >= limit && r.elapsedSec() < limit + 1.0, "経過時間: " + r.elapsedSec());
+        assertTrue(r.history().get(r.history().size() - 1).iteration().getAsLong() <= iterations);
+        assertEquals(List.of(), Objective.validate(inst, r.solution()));
+
+        // 回数で止めたら、time_limit_sec は記録しない
+        SolveResult byCount = Alns.solve(inst, Alns.Config.of(inst, 1, 20));
+        assertTrue(!byCount.stats().containsKey("time_limit_sec"));
+        assertEquals(20L, byCount.stats().get("iterations"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void runCoolsDownWithIterationsOrElapsedTime(boolean timed) {
+        // 温度は、回数で止めるなら反復の回数で、時間で止めるなら経過時間で下がる。始めの 4 分の 1 の反復では
+        // 悪い候補をよく受け入れ、終わりの 4 分の 1 ではほとんど受け入れない
+        Instance inst = stored("rand50-clustered-s2");
+        // 下がり方を見るテストなので、初期温度は高め (5%) にして悪い候補の受理を十分に起こす
+        Alns.Config config = (timed ? Alns.Config.timed(inst, 2, 0.5) : Alns.Config.of(inst, 2, 2000))
+                .withAdaptive(false).withStartWorse(0.05);
+        List<Boolean> worseAccepted = new ArrayList<>();
+        long[] prev = {-1};
+        Routes start = Routes.of(inst, NearestNeighbor.build(inst));
+        prev[0] = polished(start).cost();
+        Alns.run(start, config, (it, d, r, cand, acc, cur, best) -> {
+            worseAccepted.add(acc && cand > prev[0]);
+            prev[0] = cur;
+        });
+        int quarter = worseAccepted.size() / 4;
+        long first = worseAccepted.subList(0, quarter).stream().filter(b -> b).count();
+        long last = worseAccepted.subList(worseAccepted.size() - quarter, worseAccepted.size()).stream().filter(b -> b).count();
+        assertTrue(quarter > 100, "反復が少なすぎる: " + worseAccepted.size());
+        assertTrue(first > 10 * Math.max(1, last), "悪い候補の受理: 始め " + first + " / 終わり " + last);
     }
 
     // ---------------------------------------------------------------- #28: 適応的な重み

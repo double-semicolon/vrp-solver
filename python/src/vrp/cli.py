@@ -10,6 +10,7 @@
   vrp bench-x --max-n 300 --save                X set で BKS との gap を測る
   vrp check-bench a.json b.json                 2 つのベンチマーク結果 (Python 版と Java 版など) を突き合わせる
   vrp plot    results/xxx.json                  保存済みの結果から作図し直す
+  vrp plot-bench results/bench-x-xxx.json       ベンチマーク結果 (Java 版も) から収束図を描く
 
 matplotlib は作図するときにだけ import する。入っていない環境でも
 探索と JSON 出力は動く。
@@ -24,7 +25,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from .benchmark import compare_benches, load_bench, load_cases, run_benchmark, save_bench, summarize
+from .benchmark import BenchRow, compare_benches, load_bench, load_cases, run_benchmark, save_bench, summarize
 from .instances import TOYS, random_instance
 from .model import Instance, Solution
 from .objective import route_cost, route_load, solution_cost, validate
@@ -333,6 +334,31 @@ def cmd_plot(args: argparse.Namespace) -> None:
     print(f"  作図: {viz.save(viz.plot_comparison(inst, results), out)}")
 
 
+def cmd_plot_bench(args: argparse.Namespace) -> None:
+    """
+    ベンチマーク結果 (vrp-bench/1) から収束図を描く。Step 4 の ALNS は Java にしか無いので、
+    Java の XBench が --save で書いた結果を読んで、作図だけを Python で行う。
+    """
+    from . import viz
+
+    rows = load_bench(args.bench)
+    if args.solvers:
+        present = list(dict.fromkeys(viz.seed_base(res.solver) for r in rows for res in r.results))
+        unknown = [s for s in args.solvers if s not in present]
+        if unknown:
+            raise SystemExit(f"結果に無いソルバ: {', '.join(unknown)} (あるのは {', '.join(present)})")
+        rows = [BenchRow(r.instance, r.n, r.bks,
+                         [res for res in r.results if viz.seed_base(res.solver) in args.solvers])
+                for r in rows]
+    try:
+        fig = viz.plot_bench_convergence(rows, args.instances)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
+    bench = Path(args.bench)
+    out = Path(args.out) if args.out else bench.with_name(bench.stem + "-convergence.png")
+    print(f"  作図: {viz.save(fig, out)}")
+
+
 # ---------------------------------------------------------------- 引数
 
 
@@ -396,6 +422,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("run", help="save_run が書いた JSON")
     sp.add_argument("--out", help="出力先 PNG (既定: 入力と同じ場所)")
 
+    sp = sub.add_parser("plot-bench", help="ベンチマーク結果 (Java 版も) から収束図を描く")
+    sp.add_argument("bench", help="bench-x (Python 版または Java 版の XBench) が --save で書いた JSON")
+    sp.add_argument("--instances", nargs="+", help="描くインスタンス (既定: 顧客数が最小・中央・最大のもの)")
+    sp.add_argument("--solvers", nargs="+", help="描くソルバ。シードを除いた名前で指定する (既定: 全部)")
+    sp.add_argument("--out", help="出力先 PNG (既定: 入力と同じ場所に -convergence.png)")
+
     return p
 
 
@@ -410,7 +442,7 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     handlers = {"demo": cmd_demo, "solve": cmd_solve, "compare": cmd_compare,
                 "bench": cmd_bench, "fetch-x": cmd_fetch_x, "bench-x": cmd_bench_x,
-                "check-bench": cmd_check_bench, "plot": cmd_plot}
+                "check-bench": cmd_check_bench, "plot": cmd_plot, "plot-bench": cmd_plot_bench}
     handlers[args.command or "demo"](args)
 
 

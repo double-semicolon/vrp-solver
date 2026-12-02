@@ -200,6 +200,33 @@ class XBenchTest {
     }
 
     @Test
+    void alnsIsStoppedByATimeProportionalToTheCustomers() throws IOException {
+        var cases = XBench.loadCases(DATA, OptionalInt.empty());
+        var inst = cases.get(0).inst();   // X-n101-k25 (顧客 100 人)
+        assertEquals(1.0, XBench.alnsTimeLimit(inst, 10), 1e-12);
+        assertEquals(105 * 0.02, XBench.alnsTimeLimit(cases.get(1).inst(), 20), 1e-12);   // X-n106-k14 (顧客 105 人)
+        assertTrue(XBench.SEEDED.keySet().containsAll(List.of("nn+alns-t5", "nn+alns-t10", "nn+alns-t20", "nn+alns-t40")));
+
+        SolveResult t5 = XBench.solver("nn+alns-t5-s2").orElseThrow().apply(inst);
+        assertEquals("nn+alns-t5-s2", t5.solver());
+        assertEquals(2L, t5.stats().get("seed"));
+        assertEquals(0.5, (double) t5.stats().get("time_limit_sec"), 1e-12);
+        assertTrue(t5.elapsedSec() >= 0.5);
+
+        // nn+alns (既定) も時間で止める。演算子の比較用の 4 通りは回数で止める
+        SolveResult def = XBench.solver("nn+alns").orElseThrow().apply(inst);
+        assertEquals(XBench.alnsTimeLimit(inst, XBench.ALNS_DEFAULT_MS_PER_CUSTOMER),
+                (double) def.stats().get("time_limit_sec"), 1e-12);
+        assertEquals(true, def.stats().get("adaptive"));
+        assertEquals(true, def.stats().get("vnd"));
+        assertEquals(0.002, (double) def.stats().get("start_worse"), 0);
+        assertEquals(0.05, (double) XBench.solver("nn+alns-temp5").orElseThrow().apply(inst).stats().get("start_worse"), 0);
+        SolveResult byCount = XBench.solver("nn+alns-adaptive-vnd").orElseThrow().apply(inst);
+        assertTrue(!byCount.stats().containsKey("time_limit_sec"));
+        assertEquals((long) XBench.ALNS_ITERATIONS, byCount.stats().get("iterations"));
+    }
+
+    @Test
     void seedsExpandOnlyTheSeededSolvers() {
         XBench.Args a = XBench.parseArgs(new String[] {"--solvers", "nn", "nn+alns-uniform", "--seeds", "3"});
         assertEquals(List.of("nn", "nn+alns-uniform-s0", "nn+alns-uniform-s1", "nn+alns-uniform-s2"), a.solversToRun());
