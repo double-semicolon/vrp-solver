@@ -36,18 +36,13 @@ def gain(D: list[list[int]], route: Route, i: int, j: int) -> int:
     """
     route[i:j+1] を逆順にしたときに縮む距離を返す。正なら改善。
 
-    Route は depot を含まない (前後に 0 が暗黙で付く) ので、端では depot を補う:
-
-        番地:    i-1     i             j     j+1
-        訪問:  ... a  ->  b  ......  c  ->  d ...
-
-    消える辺は (a,b) と (c,d)、生まれる辺は (a,c) と (b,d)。
+    Route は depot を含まない (前後に 0 が暗黙で付く) ので、端では depot を補う。
     """
-    a = route[i - 1] if i > 0 else 0
-    b = route[i]
-    c = route[j]
-    d = route[j + 1] if j < len(route) - 1 else 0
-    return D[a][b] + D[c][d] - D[a][c] - D[b][d]
+    prev = route[i - 1] if i > 0 else 0
+    first = route[i]
+    last = route[j]
+    nxt = route[j + 1] if j + 1 < len(route) else 0
+    return D[prev][first] + D[last][nxt] - D[prev][last] - D[first][nxt]
 
 
 def improve_once(D: list[list[int]], route: Route) -> int:
@@ -68,14 +63,14 @@ def improve_once(D: list[list[int]], route: Route) -> int:
     >= に変えると最後に見つけた同点の move を選ぶようになり、解が変わる。
     """
     m = len(route)
-    best_gain, best_ij = 0, None
+    best_gain, move = 0, None
     for i in range(m - 1):
         for j in range(i + 1, m):
             g = gain(D, route, i, j)
             if g > best_gain:
-                best_gain, best_ij = g, (i, j)
-    if best_ij is not None:
-        i, j = best_ij
+                best_gain, move = g, (i, j)
+    if move is not None:
+        i, j = move
         route[i:j + 1] = reversed(route[i:j + 1])
     return best_gain
 
