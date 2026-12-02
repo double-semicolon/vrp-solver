@@ -14,6 +14,11 @@
 
 ## ひと目で
 
+![ブラウザの画面。同じ問題を最近傍法・VND・ALNS で解いたルートを並べている](docs/images/web-demo.png)
+
+同じ問題 (顧客 40 人) を 3 つの方法で解いたところ。`cd java && ./gradlew :api:bootRun` で起動して
+http://localhost:8080 を開くと、手元で試せる ([Step 5](#step-5-api-とブラウザの画面))。
+
 CVRPLib の X set 全 100 インスタンス (顧客 100〜1000 件) で、既知最良解 (BKS) からの差を
 段階ごとに縮めた。
 
@@ -43,7 +48,7 @@ CVRPLib の X set 全 100 インスタンス (顧客 100〜1000 件) で、既�
 | Step 2 | CVRPLib X set を読み込み、BKS (既知最良解) との gap で評価 | Python | 完了 |
 | Step 3 | Java へ移植。同じ入力に対する出力 JSON が Python 版と一致することを確認 | Java | 完了 |
 | Step 4 | 近傍拡張 (relocate / swap / Or-opt / 2-opt*)、近傍リスト、don't-look bits、ALNS | Java | 完了 |
-| Step 5 | API 化して AWS にデプロイ | Java | 未着手 |
+| Step 5 | API 化して AWS にデプロイ | Java | API と画面は完了 (手元で動く)。AWS への公開は未着手 |
 
 進捗とタスクは GitHub Project で管理する。各 Step を 1 つのマイルストーンとし、
 作業単位は issue に切る。
@@ -323,6 +328,44 @@ cd python && uv run vrp plot-bench ../java/results/bench-x-nn+2opt_nn+vnd-k20_nn
 時間制限の比較は `--solvers nn+alns-t5 nn+alns-t10 nn+alns-t20 nn+alns-t40 --seeds 3` で、上の 10 件だけを
 別のディレクトリに写して `--dir` で渡した。
 
+### Step 5: API とブラウザの画面
+
+探索の本体 (`java/core`) を、HTTP の API とブラウザの画面から使えるようにした。今は手元で動かす形で、
+AWS への公開はまだ行っていない。
+
+> この Step (`java/api`) は、API と画面が作者の専門外のため、実装を AI (Claude Code) に任せている。
+
+- `POST /api/solve`: 顧客の位置・需要・容量を JSON で送ると、選んだソルバ (最近傍法・2-opt・VND・ALNS) ごとに
+  ルートとコストが返る。インスタンスの形は結果ファイル (vrp-run/1) と同じで、0 番が倉庫
+- 画面 (`/`): 顧客をクリックで置くか、ランダムに置いて「解く」を押すと、最近傍法・VND・ALNS のルートが
+  並んで描かれる。ライブラリを使わない 1 枚の HTML で、上の API を呼ぶだけ
+
+API は誰が何を送ってくるか分からないので、計算の重さを入力で決めさせない。
+
+| 上限 | 値 | 超えたとき |
+|---|---|---|
+| 顧客数 | 200 人 | 400 |
+| ALNS の時間 | 5 秒 | 400 |
+| 本文の大きさ | 64 KB | 413 (中を読む前に断る) |
+| 同時に解く数 | 2 件 | 503 (待たせずに断る) |
+
+- JSON は結果ファイルと同じく厳格に読む。知らないキーや、整数の欄の `3.7`・`"3"` は読み飛ばしたり直したりせず 400 にする
+- エラーは `{"error": "demands[2] が capacity を超えている: 6 > 5"}` のように、どの欄が悪いかを返す
+- Spring Boot を使うのは `java/api` だけで、core は依存ゼロのまま (「設計上の約束」の線引きは変えていない)
+- テストはサーバを空いているポートで起動して HTTP で叩く。返ってきた解は API の言うコストを信じず、
+  同じ入力から目的関数で採点し直して確かめる。Step 0 からの「検算する側は、検算される側のコードを通らない」と同じ考え方
+
+試し方:
+
+```
+cd java && ./gradlew :api:bootRun        起動する。http://localhost:8080 を開く (止めるのは Ctrl+C)
+```
+
+```
+curl -X POST http://localhost:8080/api/solve -H "Content-Type: application/json" \
+  -d '{"coords": [[500,500],[120,340],[760,80],[300,900]], "demands": [0,3,5,2], "capacity": 8}'
+```
+
 ## 使い方
 
 `python/` で実行する。作図には matplotlib が要る (`uv sync --extra viz`。開発用の環境には入っている)。
@@ -345,6 +388,7 @@ Java 版は `java/` で実行する。JDK 21 が要る (Gradle は wrapper が�
 ./gradlew test                                       テスト (Windows では gradlew.bat test)
 ./gradlew :bench:run --args="--max-n 300"            X set (顧客 300 件以下) で BKS との gap を測る (Python 版の bench-x)
 ./gradlew :bench:run --args="--solvers nn+alns --seeds 5"   ALNS をシード 5 つで走らせる
+./gradlew :api:bootRun                               API と画面を起動する (http://localhost:8080)
 ```
 
 push ごとに GitHub Actions で両方のテストが走る (`.github/workflows/ci.yml`)。
@@ -404,7 +448,7 @@ Java の `Math.round` は `0.49999999999999994` を 0 にするが、この式�
 
 ```
 python/    Python 実装 (Step 0〜2)
-java/      Java 実装 (Step 3〜)
+java/      Java 実装 (Step 3〜)。core (探索)・json (結果ファイル)・bench (ベンチマーク)・api (API と画面)
 testdata/  両方の実装が使うテストデータ (インスタンスと期待値)
 docs/      README の図
 ```

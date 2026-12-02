@@ -266,6 +266,24 @@ class ApiTest {
     }
 
     @Test
+    void screenIsServedAtTheRootAndAsksOnlyForSolversTheApiHas() throws Exception {
+        Reply page = get("/");
+        assertEquals(200, page.status());
+        assertTrue(page.contentType().startsWith("text/html"), page.contentType());
+        assertTrue(page.text().contains("<title>vrp-solver デモ</title>"));
+        // 画面は API を相対パスで呼ぶ (置き場所が変わっても動くように)
+        assertTrue(page.text().contains("fetch('api/solve'") && page.text().contains("fetch('api/limits')"));
+        // 画面が頼むソルバの名前は JavaScript に書いてある。API が知らない名前だと、解くたびに 400 になる
+        var m = java.util.regex.Pattern.compile("solver: '([^']+)'").matcher(page.text());
+        List<String> asked = new ArrayList<>();
+        while (m.find()) {
+            asked.add(m.group(1));
+        }
+        assertEquals(List.of("nn", "nn+vnd", "nn+alns"), asked);
+        assertTrue(Limits.SOLVERS.containsAll(asked));
+    }
+
+    @Test
     void limitsAreServedForTheScreen() throws Exception {
         Reply res = get("/api/limits");
         assertEquals(200, res.status(), res.text());

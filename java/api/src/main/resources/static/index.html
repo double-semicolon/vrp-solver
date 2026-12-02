@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vrp-solver デモ</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --card: #ffffff; --ink: #1b2430; --muted: #5b6676; --line: #d8dee7;
+    --accent: #1f6feb; --accent-ink: #ffffff; --good: #17753a; --bad: #b42318;
+    --canvas: #fbfcfe; --node: #8791a1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11151b; --card: #19202a; --ink: #e7ebf1; --muted: #9ba6b6; --line: #2b3441;
+      --accent: #5596ff; --accent-ink: #0b1017; --good: #55c873; --bad: #ff8078;
+      --canvas: #141b24; --node: #6f7a8a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.6 system-ui, "Yu Gothic UI", "Hiragino Sans", Meiryo, sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 16px; max-width: 70em; }
+  .controls {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: end;
+  }
+  label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 3px; }
+  input[type=number] {
+    width: 92px; padding: 6px 8px; font: inherit; color: var(--ink);
+    background: var(--canvas); border: 1px solid var(--line); border-radius: 6px;
+  }
+  button {
+    font: inherit; padding: 7px 14px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--canvas); color: var(--ink);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button:disabled { opacity: .55; cursor: default; }
+  .spacer { flex: 1 1 auto; }
+  #status { margin: 12px 2px; min-height: 1.6em; }
+  #status.error { color: var(--bad); font-weight: 600; }
+  .panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 860px) { .panels { grid-template-columns: 1fr; } }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .panel h2 { font-size: 16px; margin: 0; }
+  .panel .note { color: var(--muted); font-size: 12.5px; margin: 2px 0 8px; min-height: 2.6em; }
+  canvas {
+    display: block; width: 100%; aspect-ratio: 1 / 1; background: var(--canvas);
+    border: 1px solid var(--line); border-radius: 8px; cursor: crosshair;
+  }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 10px 0 0; font-size: 13.5px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dd.cost { font-size: 18px; font-weight: 700; }
+  dd.better { color: var(--good); font-weight: 600; }
+  .legend { color: var(--muted); font-size: 12.5px; margin: 12px 2px 0; }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 22px; }
+  footer a { color: var(--accent); }
+  details { margin-top: 8px; }
+  pre {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>vrp-solver デモ</h1>
+  <p class="lead">
+    倉庫 (中央の ■) から車を出して全ての顧客 (●、数字は荷物の量) に荷物を届け、倉庫に戻る。
+    車は容量までしか積めない。走る距離の合計が短いほど良い。同じ問題を 3 つの方法で解いて比べる。
+  </p>
+
+  <div class="controls">
+    <label>顧客の数
+      <input id="count" type="number" min="1" max="200" value="40">
+    </label>
+    <button id="random" type="button">ランダムに置く</button>
+    <label>車の容量
+      <input id="capacity" type="number" min="1" max="1000000" value="30">
+    </label>
+    <label>クリックで置く顧客の荷物
+      <input id="demand" type="number" min="1" max="1000000" value="3">
+    </label>
+    <label>ALNS の時間 (秒)
+      <input id="time" type="number" min="0.1" max="5" step="0.1" value="1">
+    </label>
+    <span class="spacer"></span>
+    <button id="clear" type="button">全部消す</button>
+    <button id="solve" type="button" class="primary">解く</button>
+  </div>
+
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <div class="panels" id="panels"></div>
+
+  <p class="legend">図をクリックすると、その場所に顧客を置ける。線の色は車 (ルート) ごと。</p>
+
+  <footer>
+    探索の本体は Java の <code>java/core</code>、この画面と API は <code>java/api</code> にある。
+    <a href="https://github.com/double-semicolon/vrp-solver">GitHub のリポジトリ</a>
+    <details>
+      <summary>API を直接呼ぶ</summary>
+<pre>curl -X POST http://localhost:8080/api/solve -H "Content-Type: application/json" -d '{
+  "coords": [[500, 500], [120, 340], [760, 80], [300, 900]],
+  "demands": [0, 3, 5, 2],
+  "capacity": 8,
+  "solvers": ["nn", "nn+vnd", "nn+alns"],
+  "time_limit_sec": 1.0
+}'</pre>
+      coords と demands の 0 番が倉庫。返り値の routes は、車ごとの顧客の番号の並び (倉庫は含めない)。
+    </details>
+  </footer>
+</main>
+
+<script>
+'use strict';
+
+// 座標は 0〜SIZE の正方形。図の大きさが変わっても、API に送る値は変わらない
+const SIZE = 1000;
+const PAD = 14;   // 図の縁の余白 (CSS ピクセル)
+const PALETTE = ['#1f77b4', '#e8710a', '#2a9d4a', '#d62f4b', '#8456c7', '#0aa5a5',
+                 '#b8860b', '#d14fa3', '#5c6bc0', '#6d8f1f', '#c0562b', '#3d8fd6'];
+const PANELS = [
+  { solver: 'nn', title: '最近傍法', note: '今いる場所から一番近い顧客へ進むだけの、最初の解。' },
+  { solver: 'nn+vnd', title: 'VND (局所探索)', note: '5 種類の小さな手直しを、改善できなくなるまで繰り返す。' },
+  { solver: 'nn+alns', title: 'ALNS', note: '解の一部を壊して入れ直すことを、制限時間いっぱい繰り返す。' },
+];
+
+const state = {
+  depot: { x: SIZE / 2, y: SIZE / 2 },
+  customers: [],     // {x, y, d}
+  results: null,     // ソルバ名 -> API の結果
+  seed: 1,
+  busy: false,
+  maxCustomers: 200,
+};
+
+const $ = id => document.getElementById(id);
+const el = { count: $('count'), capacity: $('capacity'), demand: $('demand'), time: $('time'),
+             random: $('random'), clear: $('clear'), solve: $('solve'), status: $('status'), panels: $('panels') };
+
+// ---------------------------------------------------------------- 画面の部品
+
+const views = PANELS.map(p => {
+  const card = document.createElement('section');
+  card.className = 'panel';
+  card.innerHTML = '<h2></h2><p class="note"></p><canvas></canvas>' +
+    '<dl><dt>走る距離の合計</dt><dd class="cost">—</dd>' +
+    '<dt>最近傍法との差</dt><dd class="diff">—</dd>' +
+    '<dt>車の数</dt><dd class="routes">—</dd>' +
+    '<dt>かかった時間</dt><dd class="elapsed">—</dd></dl>';
+  card.querySelector('h2').textContent = p.title;
+  card.querySelector('.note').textContent = p.note;
+  el.panels.appendChild(card);
+  const canvas = card.querySelector('canvas');
+  canvas.setAttribute('aria-label', p.title + ' のルート図');
+  canvas.addEventListener('click', e => addCustomerAt(canvas, e));
+  return { solver: p.solver, canvas, cost: card.querySelector('.cost'), diff: card.querySelector('.diff'),
+           routes: card.querySelector('.routes'), elapsed: card.querySelector('.elapsed') };
+});
+
+function say(text, isError) {
+  el.status.textContent = text;
+  el.status.className = isError ? 'error' : '';
+}
+
+function setBusy(busy) {
+  state.busy = busy;
+  for (const b of [el.random, el.clear, el.solve]) b.disabled = busy;
+}
+
+function intOf(input, fallback) {
+  const v = Math.round(Number(input.value));
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+// ---------------------------------------------------------------- 描く
+
+function draw(canvas, result) {
+  const w = canvas.clientWidth;
+  if (w === 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(w * dpr);
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, w);
+
+  const css = getComputedStyle(document.documentElement);
+  const k = (w - 2 * PAD) / SIZE;
+  const px = v => PAD + v * k;
+  const nodes = [state.depot].concat(state.customers);   // API と同じ番号 (0 が倉庫)
+  const colorOf = new Array(nodes.length).fill(css.getPropertyValue('--node').trim());
+
+  if (result) {
+    result.routes.forEach((route, i) => {
+      const color = PALETTE[i % PALETTE.length];
+      g.strokeStyle = color;
+      g.lineWidth = 1.8;
+      g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(px(state.depot.x), px(state.depot.y));
+      for (const c of route) {
+        g.lineTo(px(nodes[c].x), px(nodes[c].y));
+        colorOf[c] = color;
+      }
+      g.closePath();
+      g.stroke();
+    });
+  }
+
+  // 顧客が多いと数字が重なるので、少ないときだけ荷物の量を書く
+  const n = state.customers.length;
+  const showDemand = n <= 60;
+  const r = showDemand ? 8 : (n <= 120 ? 4.5 : 3.5);
+  g.font = '600 10px system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  state.customers.forEach((c, i) => {
+    g.fillStyle = colorOf[i + 1];
+    g.beginPath();
+    g.arc(px(c.x), px(c.y), r, 0, Math.PI * 2);
+    g.fill();
+    if (showDemand) {
+      g.fillStyle = '#ffffff';
+      g.fillText(String(c.d), px(c.x), px(c.y) + 0.5);
+    }
+  });
+
+  g.fillStyle = css.getPropertyValue('--ink').trim();
+  g.fillRect(px(state.depot.x) - 7, px(state.depot.y) - 7, 14, 14);
+}
+
+function formatSeconds(sec) {
+  return sec < 1 ? (sec * 1000).toFixed(sec < 0.01 ? 1 : 0) + ' ミリ秒' : sec.toFixed(2) + ' 秒';
+}
+
+function render() {
+  const base = state.results && state.results['nn'] ? state.results['nn'].cost : null;
+  for (const v of views) {
+    const r = state.results ? state.results[v.solver] : null;
+    draw(v.canvas, r);
+    v.diff.className = 'diff';
+    if (!r) {
+      v.cost.textContent = v.diff.textContent = v.routes.textContent = v.elapsed.textContent = '—';
+      continue;
+    }
+    v.cost.textContent = r.cost.toLocaleString('ja-JP');
+    if (v.solver === 'nn') {
+      v.diff.textContent = '基準';
+    } else if (base) {
+      const pct = (r.cost - base) / base * 100;
+      v.diff.textContent = (pct < 0 ? '−' : '+') + Math.abs(pct).toFixed(1) + '%';
+      if (pct < 0) v.diff.className = 'diff better';
+    } else {
+      v.diff.textContent = '—';
+    }
+    v.routes.textContent = r.routes.length + ' 台';
+    v.elapsed.textContent = formatSeconds(r.elapsed_sec) +
+      (r.iterations != null ? ' (' + r.iterations.toLocaleString('ja-JP') + ' 反復)' : '');
+  }
+}
+
+// ---------------------------------------------------------------- 顧客を置く
+
+// シードを決めると同じ並びになる乱数 (mulberry32)。同じ配置をもう一度作れるようにする
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomize() {
+  const n = clamp(intOf(el.count, 40), 1, state.maxCustomers);
+  const capacity = Math.max(1, intOf(el.capacity, 30));
+  el.count.value = n;
+  const rnd = mulberry32(state.seed++);
+  const maxDemand = Math.min(9, capacity);
+  state.customers = [];
+  for (let i = 0; i < n; i++) {
+    state.customers.push({
+      x: Math.floor(rnd() * (SIZE + 1)),
+      y: Math.floor(rnd() * (SIZE + 1)),
+      d: 1 + Math.floor(rnd() * maxDemand),
+    });
+  }
+  state.results = null;
+  render();
+  say('顧客 ' + n + ' 人を置きました。「解く」を押してください。');
+}
+
+function addCustomerAt(canvas, e) {
+  if (state.busy) return;
+  const rect = canvas.getBoundingClientRect();
+  const k = (rect.width - 2 * PAD) / SIZE;
+  const x = Math.round((e.clientX - rect.left - PAD) / k);
+  const y = Math.round((e.clientY - rect.top - PAD) / k);
+  if (x < 0 || x > SIZE || y < 0 || y > SIZE) return;
+  if (state.customers.length >= state.maxCustomers) {
+    say('顧客は ' + state.maxCustomers + ' 人までです。', true);
+    return;
+  }
+  state.customers.push({ x: x, y: y, d: Math.max(1, intOf(el.demand, 1)) });
+  state.results = null;
+  render();
+  say('顧客 ' + state.customers.length + ' 人。「解く」を押してください。');
+}
+
+function clearAll() {
+  state.customers = [];
+  state.results = null;
+  render();
+  say('図をクリックして顧客を置くか、「ランダムに置く」を押してください。');
+}
+
+// ---------------------------------------------------------------- 解く
+
+async function solve() {
+  if (state.busy) return;
+  if (state.customers.length === 0) {
+    say('顧客がいません。図をクリックして置くか、「ランダムに置く」を押してください。', true);
+    return;
+  }
+  const request = {
+    coords: [[state.depot.x, state.depot.y]].concat(state.customers.map(c => [c.x, c.y])),
+    demands: [0].concat(state.customers.map(c => c.d)),
+    capacity: intOf(el.capacity, 0),
+    solvers: PANELS.map(p => p.solver),
+    time_limit_sec: Number(el.time.value),
+  };
+  setBusy(true);
+  say('解いています…');
+  try {
+    let res;
+    try {
+      res = await fetch('api/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      });
+    } catch (networkError) {
+      throw new Error('サーバに届きませんでした。サーバが動いているか確かめてください。');
+    }
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(body && body.error ? body.error : 'サーバがエラーを返しました (' + res.status + ')');
+    }
+    state.results = {};
+    for (const r of body.results) state.results[r.solver] = r;
+    const first = body.results[0];
+    const last = body.results[body.results.length - 1];
+    const pct = first.cost > 0 ? (last.cost - first.cost) / first.cost * 100 : 0;
+    say('顧客 ' + body.customers + ' 人: 走る距離の合計は 最近傍法 ' + first.cost.toLocaleString('ja-JP') +
+        ' → ALNS ' + last.cost.toLocaleString('ja-JP') + ' (' + (pct < 0 ? '−' : '+') + Math.abs(pct).toFixed(1) + '%)');
+  } catch (e) {
+    state.results = null;
+    say(e.message, true);
+  } finally {
+    setBusy(false);
+    render();
+  }
+}
+
+// ---------------------------------------------------------------- 始める
+
+el.random.addEventListener('click', randomize);
+el.clear.addEventListener('click', clearAll);
+el.solve.addEventListener('click', solve);
+window.addEventListener('resize', () => requestAnimationFrame(render));
+
+// 上限はサーバが決める。取れなければ、HTML に書いた値のまま動かす
+fetch('api/limits').then(r => r.ok ? r.json() : null).then(limits => {
+  if (!limits) return;
+  state.maxCustomers = limits.max_customers;
+  el.count.max = limits.max_customers;
+  el.time.max = limits.max_time_limit_sec;
+}).catch(() => {});
+
+randomize();
+// ?demo を付けて開くと、置いた顧客をそのまま解く (README の画像を撮るのに使う)
+if (new URLSearchParams(location.search).has('demo')) solve();
+</script>
+</body>
+</html>
