@@ -82,7 +82,7 @@ X set での比較で選び、比べた表と再現するコマンドを [docs/r
 | Step 2 | 問題集 CVRPLib X set を読み込み、BKS との差で評価する仕組み | Python | 完了 |
 | Step 3 | Java への移植。同じ入力に対する出力が Python 版と一致することを確認 | Java | 完了 |
 | Step 4 | 車の間で顧客を動かす手直し 4 種類、VND、調べる範囲の絞り込み、ALNS | Java | 完了 |
-| Step 5 | API とブラウザの画面。AWS への公開 | Java | API と画面は完了 (手元で動く)。AWS への公開は未着手 |
+| Step 5 | API とブラウザの画面 (手元で動かす) | Java | 完了 |
 
 Python で小さく正しさを確かめ、速さが要る探索と API は Java で書く
 (理由は [docs/design.md](docs/design.md))。進捗は GitHub Project で管理し、Step ごとにマイルストーンを置いている。
